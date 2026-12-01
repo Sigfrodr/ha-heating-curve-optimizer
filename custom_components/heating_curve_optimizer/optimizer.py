@@ -12,7 +12,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Context, HomeAssistant, callback
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -1142,9 +1142,26 @@ class HeatingCurveOptimizer:
         climate = states.get(self.cfg[CONF_CLIMATE])
         own = {e.entity_id for e in er.async_entries_for_config_entry(er.async_get(self.hass), self.entry.entry_id)}
 
+        ent_reg = er.async_get(self.hass)
+        dev_reg = dr.async_get(self.hass)
+        area_reg = ar.async_get(self.hass)
+
+        def area_name(entity_id):
+            entry = ent_reg.async_get(entity_id)
+            area_id = entry.area_id if entry else None
+            if not area_id and entry and entry.device_id and (dev := dev_reg.async_get(entry.device_id)):
+                area_id = dev.area_id
+            area = area_reg.async_get_area(area_id) if area_id else None
+            return area.name if area else None
+
+        def choice_label(st):
+            name = st.attributes.get("friendly_name", st.entity_id)
+            area = area_name(st.entity_id)
+            return f"{name} · {area}" if area else name
+
         def entity_choices(domain, pred=lambda st: True):
             return sorted(
-                ({"value": st.entity_id, "label": st.attributes.get("friendly_name", st.entity_id)}
+                ({"value": st.entity_id, "label": choice_label(st)}
                  for st in states.async_all(domain) if st.entity_id not in own and pred(st)),
                 key=lambda c: c["label"].lower(),
             )

@@ -685,6 +685,7 @@ button.btn:disabled { opacity:.45; cursor:default; }
 .effect { font-size:13px; color:var(--secondary-text-color); background:var(--secondary-background-color); border-radius:8px; padding:10px 12px; line-height:1.6; }
 .effect b { color:var(--primary-text-color); font-weight:500; font-variant-numeric:tabular-nums; }
 .actions { display:flex; flex-wrap:wrap; gap:8px; }
+.area { font-size:0.85em; font-weight:normal; color:var(--secondary-text-color); }
 .note { font-size:12px; color:var(--secondary-text-color); margin:0; }
 .proposal { border-top:1px solid var(--divider-color); padding-top:14px; display:grid; gap:10px; }
 .proposal p { margin:0; font-size:14px; }
@@ -884,6 +885,31 @@ class HeatingCurvePanel extends HTMLElement {
   }
 
   // ------------------------------------------------------------------ état courant
+  // pièce (zone HA) d'une entité : directement, sinon via son appareil
+  _area(id) {
+    const h = this._hass;
+    const ent = h?.entities?.[id];
+    const areaId = ent?.area_id || h?.devices?.[ent?.device_id]?.area_id;
+    return (areaId && h?.areas?.[areaId]?.name) || "";
+  }
+
+  _baseName(id) {
+    return this._state(id)?.attributes.friendly_name || id;
+  }
+
+  // texte brut : « Nom (Pièce) »
+  _nameText(id, base) {
+    const area = this._area(id);
+    const n = base || this._baseName(id);
+    return area ? `${n} (${area})` : n;
+  }
+
+  // HTML : nom puis pièce, légèrement atténuée
+  _nameHtml(id, base) {
+    const area = this._area(id);
+    return `${esc(base || this._baseName(id))}${area ? ` <span class="area">${esc(area)}</span>` : ""}`;
+  }
+
   _state(id) {
     return id ? this._hass?.states[id] : undefined;
   }
@@ -1493,10 +1519,10 @@ class HeatingCurvePanel extends HTMLElement {
     const counts = {};
     for (const smp of d.samples) if (smp.lim) counts[smp.lim] = (counts[smp.lim] || 0) + 1;
     const withLim = Object.values(counts).reduce((a, b) => a + b, 0);
-    const name = (id) => this._state(id)?.attributes.friendly_name || id;
+    const name = (id) => this._nameText(id);
     const rows = [{
       id: d.entities.climate,
-      label: t("{name} (sonde chaudière)", { name: name(d.entities.climate) }),
+      label: t("{name} (sonde chaudière)", { name: this._nameHtml(d.entities.climate) }),
       cur: live.room,
       tgt: live.target,
       demand: live.room != null && live.target != null && live.room < live.target,
@@ -1506,7 +1532,7 @@ class HeatingCurvePanel extends HTMLElement {
       const st = this._state(id);
       const a = st?.attributes || {};
       rows.push({
-        id, label: name(id), cur: num(a.current_temperature), tgt: num(a.temperature),
+        id, label: this._nameHtml(id), cur: num(a.current_temperature), tgt: num(a.temperature),
         demand: a.hvac_action === "heating", window: !!(a.window_open || a.window_state === "on"),
         off: !st || st.state === "off",
       });
@@ -1521,7 +1547,7 @@ class HeatingCurvePanel extends HTMLElement {
             : r.demand ? `<span class="chip on">${t("demande de chaleur")}</span>` : `<span class="chip">${t("satisfaite")}</span>`,
           r.window ? `<span class="chip">${t("fenêtre ouverte")}</span>` : "",
         ].join(" ");
-        return `<tr><td>${esc(r.label)}</td><td>${fmt(r.cur)} °C</td><td>${fmt(r.tgt)} °C</td>
+        return `<tr><td>${r.label}</td><td>${fmt(r.cur)} °C</td><td>${fmt(r.tgt)} °C</td>
           <td>${fmt(err, 1, true)} K</td><td>${chips}</td>
           <td>${share != null ? `<span class="chip ${share >= 40 ? "lim" : ""}">${t("{v} % du temps", { v: share })}</span>` : "—"}</td></tr>`;
       }).join("")}</tbody></table></div>`;
@@ -1702,7 +1728,7 @@ class HeatingCurvePanel extends HTMLElement {
     const heaters = (this._data.electric || []).filter((x) => x.energy);
     if (!heaters.length || !this._stats || this._stats.error) return "";
     const price = this._data.costs.elec_price;
-    const name = (id) => this._state(id)?.attributes.friendly_name || id;
+    const name = (id) => this._nameText(id);
     const blocks = heaters.map((hx) => {
       const days = this._dailySeries(hx.energy, "change").slice(-30).map((r) => ({ t: r.t, v: Math.max(0, r.v) }));
       const sum = (list) => list.reduce((a, x) => a + x.v, 0);
@@ -1716,7 +1742,7 @@ class HeatingCurvePanel extends HTMLElement {
       const pilotLine = hx.pilot_modes ? `<p class="note">${t("Fil pilote : {m}", { m: pilotModeLabel(mode) })}${hx.held
         ? ` · ${t("demandé : {m}, suspendu pendant que le chauffage gaz tourne (l'eau du circuit chauffe déjà le radiateur)", { m: pilotModeLabel(hx.demand) })}`
         : ""}</p>` : "";
-      return `<h3 style="margin:12px 0 4px">${esc(hx.name || name(hx.entity))}</h3>${pilotLine}
+      return `<h3 style="margin:12px 0 4px">${this._nameHtml(hx.entity, hx.name)}</h3>${pilotLine}
         <div class="kpis">
           <div class="kpi"><div class="v">${fmt(k7, 1)} <small>${t("≈ {v} €", { v: fmt(k7 * price, 2) })}</small></div><div class="l">${t("kWh sur 7 j")}</div></div>
           <div class="kpi"><div class="v">${fmt(k30, 1)} <small>${t("≈ {v} €", { v: fmt(k30 * price, 2) })}</small></div><div class="l">${t("kWh sur 30 j")}</div></div>
@@ -2158,7 +2184,7 @@ class HeatingCurvePanel extends HTMLElement {
       if (cur < 1440) spans.push([cur, 1440]);
       return spans;
     };
-    const name = (id) => this._state(id)?.attributes.friendly_name || id;
+    const name = (id) => this._nameText(id);
     const out = [];
     for (const it of items.filter((x) => x.enabled && !x.electric)) {
       const days = this._scheduleDays(it.weekdays);
@@ -2189,7 +2215,6 @@ class HeatingCurvePanel extends HTMLElement {
     if (r.error) return `${head}<div class="empty err">${esc(r.error)}</div></div>`;
     if (!r.items.length) return `${head}<div class="empty">${t("Aucun planning Scheduler ne pilote les pièces suivies.")}</div></div>`;
     const heaters = new Map((this._data.electric || []).map((x) => [x.entity, x.name]));
-    const name = (id) => heaters.get(id) || this._state(id)?.attributes.friendly_name || id;
     const color = (temp) => `hsl(${Math.round(clamp(220 - (temp - 16) * 36, 20, 220))} 70% 55%)`;
     const slotColor = (s) => (s.mode != null ? color(PILOT_MODE_TEMPS[s.mode] ?? 16) : color(s.temp));
     const slotLabel = (s, short) => (s.mode != null ? pilotModeLabel(s.mode) : short ? `${fmt(s.temp, 1)}°` : `${fmt(s.temp, 1)} °C`);
@@ -2216,7 +2241,7 @@ class HeatingCurvePanel extends HTMLElement {
           <button class="btn primary" data-action="rs-save" ${edit.dirty ? "" : "disabled"}>${t("Enregistrer")}</button>
           <button class="btn" data-action="rs-cancel">${t("Annuler")}</button></div></div>` : "";
       return `<div class="rs-item">
-        <div class="rs-head"><b>${esc(name(it.room))}</b> <span class="chip">${esc(this._weekdaysLabel(it.weekdays))}</span>
+        <div class="rs-head"><b>${this._nameHtml(it.room, heaters.get(it.room))}</b> <span class="chip">${esc(this._weekdaysLabel(it.weekdays))}</span>
           ${it.enabled ? "" : `<span class="chip">${t("désactivé")}</span>`}
           ${it.electric ? `<span class="chip">${it.modes ? t("électrique · fil pilote") : t("électrique")}</span>` : ""}
           ${it.conditions.length ? `<span class="chip">${t("conditions")}</span>` : ""}
@@ -2262,7 +2287,7 @@ class HeatingCurvePanel extends HTMLElement {
     // pièces pilotées par Scheduler (carte ci-dessus) : cette carte ferait doublon tant qu'aucune pièce ne la suit
     if (this._rsched?.items?.length && !Object.values(p.room_targets).some((x) => x.enabled)) return "";
     if (!this._roomDraft) this._roomDraft = JSON.parse(JSON.stringify(p.room_targets));
-    const name = (id) => this._state(id)?.attributes.friendly_name || id;
+    const name = (id) => this._nameText(id);
     const planned = p.state?.rooms || {};
     const step = (id, key) => `<span class="box">
         <button data-action="room-temp" data-room="${id}" data-key="${key}" data-delta="-0.5" aria-label="${t("Diminuer")}">−</button>
@@ -2274,7 +2299,7 @@ class HeatingCurvePanel extends HTMLElement {
       <div class="table-wrap"><table class="rooms"><thead><tr><th>${t("Pièce")}</th><th>${t("Suit le planning")}</th><th>${t("Confort")}</th><th>${t("Réduit")}</th><th>${t("Consigne prévue")}</th></tr></thead>
       <tbody>${rooms.map((id) => {
         const rt = this._roomDraft[id];
-        return `<tr><td>${esc(name(id))}</td>
+        return `<tr><td>${this._nameHtml(id)}</td>
           <td><button class="toggle" role="switch" aria-checked="${rt.enabled}" aria-label="${t("Suit le planning")}" data-action="room-enable" data-room="${id}"></button></td>
           <td class="cellstep">${step(id, "comfort")}</td><td class="cellstep">${step(id, "reduced")}</td>
           <td>${planned[id] != null ? `${fmt(planned[id], 1)} °C${p.mode === "active" ? "" : ` ${t("(simulé)")}`}` : "—"}</td></tr>`;
@@ -2357,7 +2382,7 @@ class HeatingCurvePanel extends HTMLElement {
     const g = this._diag;
     if (!g) return `<div class="card"><div class="empty">${t("Analyse en cours…")}</div></div>`;
     if (g.error) return `<div class="card"><div class="empty err">${esc(g.error)}</div></div>`;
-    const name = (id) => this._state(id)?.attributes.friendly_name || id;
+    const name = (id) => this._nameText(id);
     const seasons = Object.entries(g.thermal || {});
     const thermal = seasons.length
       ? `<div class="table-wrap"><table><thead><tr><th>${t("Saison de chauffe")}</th><th>${t("Déperditions")}</th><th>${t("Talon")}</th><th>${t("Apports électriques")}</th><th>${t("Fiabilité (R²)")}</th><th>${t("Jours")}</th><th>${t("Seuil de chauffe")}</th></tr></thead>
@@ -2370,7 +2395,7 @@ class HeatingCurvePanel extends HTMLElement {
     const maxRel = Math.max(1.8, ...rooms.map((r) => r.relative));
     const balance = rooms.length
       ? `<div class="table-wrap"><table><thead><tr><th>${t("Pièce")}</th><th>${t("Puissance de chauffe relative")}</th><th>${t("Apports internes")}</th><th>${t("Conseil")}</th></tr></thead>
-        <tbody>${rooms.map((r) => `<tr><td>${esc(name(r.entity_id))}</td>
+        <tbody>${rooms.map((r) => `<tr><td>${this._nameHtml(r.entity_id)}</td>
           <td><div class="bar"><div style="width:${(r.relative / maxRel) * 100}%;background:${pal.s1}"></div></div>${t("{v} % de la médiane", { v: fmt(r.relative * 100, 0) })}</td>
           <td><button class="chip${r.internal_gains ? " on" : ""}" data-action="toggle-gains" data-entity="${esc(r.entity_id)}" data-value="${r.internal_gains ? "0" : "1"}"
             title="${esc(t("Cliquer pour indiquer une pièce chauffée aussi par la cuisson, un poêle…"))}" aria-pressed="${r.internal_gains ? "true" : "false"}">${r.internal_gains ? t("apports internes") : t("aucun")}</button></td>
