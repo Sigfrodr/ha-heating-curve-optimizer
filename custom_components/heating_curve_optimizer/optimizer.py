@@ -207,7 +207,9 @@ class HeatingCurveOptimizer:
             # collectées avant l'existence de la détection de remontée
             back, band = 1795971600, self.settings.deadband
             self.data["samples"] = [
-                s for s in self.data["samples"] if s["t"] < back or s["room"] - s["target"] >= -band
+                s for s in self.data["samples"]
+                if s["t"] < back or s.get("room") is None or s.get("target") is None
+                or s["room"] - s["target"] >= -band
             ]
             self.data["recovery_since"] = back  # remontée encore en cours au déploiement : finie à la consigne
             self.data["recovery_cleanup"] = True
