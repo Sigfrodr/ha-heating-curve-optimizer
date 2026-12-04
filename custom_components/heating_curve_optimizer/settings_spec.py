@@ -19,6 +19,7 @@ FIELDS: list[dict] = [
     {"key": "rooms", "section": "rooms_weather", "kind": "entities", "domain": "climate", "optional": True},
     {"key": "weather", "section": "rooms_weather", "kind": "entity", "domain": "weather", "optional": True},
     {"key": "solar_filter", "section": "rooms_weather", "kind": "bool"},
+    {"key": "trv_unstick", "section": "rooms_weather", "kind": "bool"},
     _n("solar_cloud_max", "rooms_weather", 0, 100, 5, "%"),
     _n("solar_min_elevation", "rooms_weather", 0, 60, 1, "°"),
     {"key": "room_reference", "section": "rooms_weather", "kind": "entity", "domain": "sensor",

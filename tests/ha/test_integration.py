@@ -45,7 +45,7 @@ async def test_options_flow_flattens_sections(hass: HomeAssistant, vicare):
             "programs": ["comfortEnergySaving"],
             "heating_limit": 16,
             "evaluate_at": "04:00:00",
-            "rooms_weather": {"rooms": ["climate.cuisine"], "solar_filter": True,
+            "rooms_weather": {"rooms": ["climate.cuisine"], "solar_filter": True, "trv_unstick": True,
                               "solar_cloud_max": 60, "solar_min_elevation": 10, "room_reference_offset": 0.1},
             "alerts": {"min_pressure": 1.0, "short_cycle_minutes": 10, "overconsumption_ratio": 1.3,
                        "maintenance_months": 12, "daily_check_time": "06:30:00", "auto_restart": False},

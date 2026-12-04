@@ -41,6 +41,10 @@ CATALOG: dict[str, dict[str, str]] = {
         "La prise de la chaudière ne s'est pas rallumée après le redémarrage : la rallumer à la main.":
             "The boiler plug did not switch back on after the restart: switch it on manually.",
         "sonde d'ambiance bloquée": "room sensor stuck",
+        "{room} : {temp} °C pour une consigne de {target} °C, et la pièce monte pendant la chauffe. Vanne probablement bloquée ouverte : 3 allers-retours complets en cours.": "{room}: {temp} °C for a {target} °C setpoint, rising while the boiler heats. Valve probably stuck open: 3 full open/close strokes under way.",
+        "{room} : la pièce redescend après la manœuvre de la vanne ({temp} °C pour {target} °C). Vanne débloquée.": "{room}: the room is cooling down after the valve strokes ({temp} °C for {target} °C). Valve freed.",
+        "{room} : toujours {temp} °C pour {target} °C une heure après la manœuvre. Vanne toujours bloquée : démonter la tête, appuyer plusieurs fois sur le pointeau, remettre les piles.": "{room}: still {temp} °C for {target} °C an hour after the strokes. Valve still stuck: remove the head, press the pin several times, reinsert the batteries.",
+        "Vanne bloquée": "Stuck valve",
         "La prise de la chaudière était éteinte : elle a été rallumée.": "The boiler plug was off: it has been switched back on.",
         "demandé depuis le téléphone": "requested from the phone",
         "bouton Redémarrer la chaudière": "Restart boiler button",

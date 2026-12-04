@@ -18,6 +18,8 @@ from analysis import (  # noqa: E402
     recovery_advice,
     recovery_over,
     room_frozen,
+    trv_still_stuck,
+    trv_stuck_open,
 )
 
 
@@ -177,3 +179,21 @@ def test_recovery_after_long_setback():
     assert recovery_over(since, 15 * 3600, 20.7, 21, 0.3)
     assert recovery_over(since, 48 * 3600, 19.0, 21, 0.3)  # au plus 48 h
     assert not recovery_over(since, 3600, None, 21, 0.3)
+
+
+def test_trv_stuck_open():
+    m = 60
+    # chambre parentale le 04/12/2026 : 22,8 → 23,9 °C pour 17 °C, chaudière en marche
+    rising = [(i * 10 * m, 22.8 + 0.12 * i, 17) for i in range(10)]
+    assert trv_stuck_open(rising, 90 * m)
+    # pièce chaude mais qui redescend : la vanne ferme
+    falling = [(i * 10 * m, 24.0 - 0.1 * i, 17) for i in range(10)]
+    assert not trv_stuck_open(falling, 90 * m)
+    # consigne qui vient de baisser (19 → 17) : la pièce est au-dessus sans être bloquée
+    assert not trv_stuck_open([(0, 19.5, 19), *rising[1:]], 90 * m)
+    # un peu au-dessus de la consigne seulement (soleil, cuisine) : rien
+    assert not trv_stuck_open([(t, r - 4, c) for t, r, c in rising], 90 * m)
+    # moins de 80 min d'historique : on attend
+    assert not trv_stuck_open(rising[:5], 40 * m)
+    # vérification une heure après la manœuvre
+    assert trv_still_stuck(24.0, 24.1, 17) and not trv_still_stuck(24.0, 23.2, 17) and not trv_still_stuck(24, 19, 17)

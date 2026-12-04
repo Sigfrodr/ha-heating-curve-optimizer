@@ -35,6 +35,7 @@
               "rooms": "Room thermostats (Better Thermostat, Versatile Thermostat…)",
               "weather": "Weather (cloud coverage)",
               "solar_filter": "Ignore samples in strong sunshine",
+              "trv_unstick": "Free a radiator valve stuck open automatically (at most once a day per room)",
               "solar_cloud_max": "Ignore below this cloud coverage",
               "solar_min_elevation": "Ignore above this sun elevation",
               "room_reference": "Reference sensor near the room sensor (cross-check, fallback)",

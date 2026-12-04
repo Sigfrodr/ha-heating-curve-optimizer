@@ -5,6 +5,34 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+# ------------------------------------------------------------------ vannes thermostatiques
+
+STUCK_OPEN_ABOVE_K = 3.0  # pièce au-dessus de sa consigne
+STUCK_OPEN_RISE_K = 0.5  # et qui monte encore
+STUCK_OPEN_WINDOW_MIN = 80.0  # sur au moins 80 min, consigne inchangée
+
+
+def trv_stuck_open(points: list[tuple[float, float, float]], now: float) -> bool:
+    """Vanne thermostatique bloquée ouverte ? points = [(horodatage, ambiance, consigne)] de la pièce.
+
+    Une vanne qui ferme laisse la pièce redescendre vers sa consigne ; bloquée ouverte, la pièce monte tant
+    que la chaudière chauffe (chambre d'Éliana le 23/11/2026, chambre parentale le 04/12/2026 : 24 à 27 °C
+    pour 17 °C). À n'évaluer que pendant la chauffe, hors grand soleil. Seuils empiriques.
+    """
+    recent = [p for p in points if now - p[0] <= 2 * 3600]
+    if len(recent) < 3 or now - recent[0][0] < STUCK_OPEN_WINDOW_MIN * 60:
+        return False
+    _, room, target = recent[-1]
+    if any(p[2] != target for p in recent):
+        return False  # consigne changée : la pièce rattrape ou redescend, rien à conclure
+    return room >= target + STUCK_OPEN_ABOVE_K and room - min(p[1] for p in recent) >= STUCK_OPEN_RISE_K
+
+
+def trv_still_stuck(room_end: float, room_now: float, target: float) -> bool:
+    """Une heure après la manœuvre, la pièce est-elle toujours trop chaude sans redescendre ?"""
+    return room_now >= target + STUCK_OPEN_ABOVE_K and room_now >= room_end - 0.2
+
+
 # ------------------------------------------------------------------ multi-pièces
 
 

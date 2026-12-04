@@ -35,6 +35,7 @@
               "rooms": "Thermostats de pièces (Better Thermostat, Versatile Thermostat…)",
               "weather": "Météo (couverture nuageuse)",
               "solar_filter": "Ignorer les mesures par grand soleil",
+              "trv_unstick": "Débloquer automatiquement une vanne thermostatique restée ouverte (1 fois par jour et par pièce au plus)",
               "solar_cloud_max": "Couverture nuageuse sous laquelle on ignore",
               "solar_min_elevation": "Hauteur du soleil à partir de laquelle on ignore",
               "room_reference": "Sonde de référence près de la sonde d'ambiance (contrôle croisé, secours)",

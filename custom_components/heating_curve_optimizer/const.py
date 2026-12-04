@@ -54,6 +54,7 @@ CONF_BOILER_SWITCH = "boiler_switch"
 CONF_BOILER_POWER = "boiler_power"
 CONF_BOILER_ENERGY = "boiler_energy"
 CONF_AUTO_RESTART = "auto_restart"
+CONF_TRV_UNSTICK = "trv_unstick"
 
 # Les clés de réglage portent le nom des champs de heating_curve.Settings
 TUNING_KEYS = (
@@ -80,6 +81,7 @@ DEFAULT_OPTIONS = {
     CONF_ROOMS: [],
     CONF_WEATHER: "",
     CONF_SOLAR_FILTER: True,
+    CONF_TRV_UNSTICK: True,
     CONF_ROOM_REFERENCE: "",
     CONF_ROOM_REFERENCE_OFFSET: 0.0,
     CONF_BOILER_SWITCH: "",

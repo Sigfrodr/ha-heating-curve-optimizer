@@ -37,6 +37,7 @@ from .const import (
     CONF_OUTSIDE,
     CONF_PROGRAMS,
     CONF_AUTO_RESTART,
+    CONF_TRV_UNSTICK,
     CONF_BOILER_ENERGY,
     CONF_BOILER_POWER,
     CONF_BOILER_SWITCH,
@@ -81,6 +82,8 @@ from .analysis import (
     drop_frozen_samples,
     long_setback,
     recovery_over,
+    trv_still_stuck,
+    trv_stuck_open,
     evaluate_alerts,
     failsafe_action,
     room_frozen,
@@ -110,6 +113,10 @@ from .pilot import HeatingPilot
 _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
+UNSTICK_CYCLES = 3  # allers-retours complets de la vanne (ouverture puis fermeture)
+UNSTICK_STEP_S = 120  # le moteur d'une tête Tuya TV02 fait sa course en moins d'une minute
+UNSTICK_INTERVAL = 24 * 3600  # une manœuvre par pièce et par jour au plus
+UNSTICK_CHECK = 3600  # vérification une heure après
 # Jours de chauffe pour se fier au bilan thermique d'une saison : en début de saison (19 à 22 jours
 # en novembre 2026), la droite bougeait d'un jour à l'autre ; en dessous, la saison précédente sert.
 MODEL_MIN_DAYS = 30
@@ -182,6 +189,8 @@ class HeatingCurveOptimizer:
         self._own_contexts: list[str] = []
         self._electric_held: dict[str, bool] = {}
         self._room_seen: dict[str, tuple[float, float | None]] = {}  # pièce → (consigne, début du rattrapage)
+        self._room_points: dict[str, list[tuple[float, float, float]]] = {}  # pièce → [(t, ambiance, consigne)]
+        self._unstick_task: asyncio.Task | None = None
 
     # ---------------------------------------------------------- cycle de vie
 
@@ -202,6 +211,9 @@ class HeatingCurveOptimizer:
             self.data["samples"] = drop_frozen_samples(self.data["samples"])
             self.data["frozen_cleanup"] = True
             self._save()
+        if self.data.get("unstick"):
+            # HA arrêté pendant une manœuvre de vanne : rendre la consigne de la pièce
+            self.hass.async_create_task(self._async_end_unstick())
         if not self.data.get("recovery_cleanup"):
             # Retour du mode vacances le 29/11/2026 à 18:19 : mesures du salon encore sous sa consigne,
             # collectées avant l'existence de la détection de remontée
@@ -268,6 +280,12 @@ class HeatingCurveOptimizer:
                 )
 
     async def async_stop(self) -> None:
+        if self._unstick_task and not self._unstick_task.done():
+            self._unstick_task.cancel()  # la manœuvre rend la consigne de la pièce en s'arrêtant
+            try:
+                await asyncio.wait_for(self._unstick_task, 15)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):  # noqa: BLE001
+                pass
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
@@ -317,6 +335,7 @@ class HeatingCurveOptimizer:
         await self._async_power_watchdog()
         await self._async_failsafe(state)
         await self._async_monitor(state)
+        await self._async_watch_valves()
         if state is None or state.state == "unavailable":
             self._set_status("climate indisponible")
             return
@@ -491,6 +510,130 @@ class HeatingCurveOptimizer:
         self.data.pop("stuck_seen", None)
         self._save()
         self.hass.async_create_task(self.async_restart_boiler("sonde d'ambiance bloquée", auto=True))
+
+    # ------------------------------------------------- vannes thermostatiques bloquées
+
+    async def _async_watch_valves(self) -> None:
+        """Vanne d'une pièce suivie bloquée ouverte : la pièce monte au-dessus de sa consigne pendant la chauffe.
+        On lui fait faire des allers-retours complets par son thermostat (Better Thermostat réécrit sinon la
+        consigne de la vanne en quelques secondes), puis on vérifie une heure après."""
+        now = time.time()
+        rooms = [r for r in self.cfg.get(CONF_ROOMS) or [] if r not in set(self.data.get("internal_gains") or [])]
+        for entity_id in rooms:
+            st = self.hass.states.get(entity_id)
+            if st is None or st.state in ("off", "unavailable", "unknown"):
+                self._room_points.pop(entity_id, None)
+                continue
+            cur, tgt = _float(st.attributes.get("current_temperature")), _float(st.attributes.get("temperature"))
+            if cur is None or tgt is None:
+                continue
+            busy = (self.data.get("unstick") or {}).get("entity") == entity_id
+            if not busy:
+                pts = [p for p in self._room_points.get(entity_id, []) if now - p[0] <= 2 * 3600]
+                self._room_points[entity_id] = [*pts, (now, cur, tgt)]
+        await self._async_check_unstick(now)
+        if not self.cfg.get(CONF_TRV_UNSTICK) or self.data.get("unstick"):
+            return
+        if not self._heating_recently_active(now) or self._solar_gain():
+            return  # sans chauffe ou par grand soleil, une pièce chaude ne dit rien de sa vanne
+        last = self.data.setdefault("unstick_last", {})
+        for entity_id in rooms:
+            st = self.hass.states.get(entity_id)
+            if st is None or st.attributes.get("window_open") or now - float(last.get(entity_id) or 0) < UNSTICK_INTERVAL:
+                continue
+            if trv_stuck_open(self._room_points.get(entity_id, []), now):
+                _, cur, tgt = self._room_points[entity_id][-1]
+                name = st.attributes.get("friendly_name", entity_id)
+                _LOGGER.warning("Vanne de %s probablement bloquée ouverte (%s °C pour %s °C) : manœuvre", name, cur, tgt)
+                await self._async_notify(
+                    "Vanne bloquée",
+                    f"{name} : {cur:g} °C pour une consigne de {tgt:g} °C, et la pièce monte pendant la chauffe. "
+                    "Vanne probablement bloquée ouverte : 3 allers-retours complets en cours.",
+                    "trv",
+                )
+                last[entity_id] = now
+                self.data["unstick"] = {"entity": entity_id, "orig": tgt, "t": now}
+                self._save()
+                self._unstick_task = self.hass.async_create_task(self._async_unstick(entity_id))
+                return  # une pièce à la fois
+
+    async def _async_set_room_target(self, entity_id: str, value: float) -> None:
+        context = Context()
+        self._own_contexts = [*self._own_contexts[-19:], context.id]
+        await self.hass.services.async_call(
+            "climate", "set_temperature", {"entity_id": entity_id, "temperature": value}, blocking=True, context=context
+        )
+
+    @callback
+    def _on_unstick_target(self, event) -> None:
+        """Pendant la manœuvre, une consigne posée par quelqu'un d'autre (planning) devient celle à rendre."""
+        unstick, new = self.data.get("unstick"), event.data.get("new_state")
+        if not unstick or new is None or event.context.id in self._own_contexts:
+            return
+        tgt = _float(new.attributes.get("temperature"))
+        if tgt is not None and tgt not in unstick.get("strokes", ()):
+            unstick["orig"] = tgt
+
+    async def _async_unstick(self, entity_id: str) -> None:
+        st = self.hass.states.get(entity_id)
+        hi = _float(st.attributes.get("max_temp")) if st else None
+        lo = _float(st.attributes.get("min_temp")) if st else None
+        hi, lo = hi or 30.0, lo or 5.0
+        self.data["unstick"]["strokes"] = [hi, lo]
+        unsub = async_track_state_change_event(self.hass, [entity_id], self._on_unstick_target)
+        try:
+            for _ in range(UNSTICK_CYCLES):
+                for value in (hi, lo):
+                    await self._async_set_room_target(entity_id, value)
+                    await asyncio.sleep(UNSTICK_STEP_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Manœuvre de la vanne de %s interrompue : %s", entity_id, err)
+        finally:
+            unsub()
+            await self._async_end_unstick()
+
+    async def _async_end_unstick(self) -> None:
+        unstick = self.data.get("unstick")
+        if not unstick:
+            return
+        entity_id, orig = unstick["entity"], unstick.get("orig")
+        try:
+            if orig is not None:
+                await self._async_set_room_target(entity_id, orig)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Consigne de %s non rendue après la manœuvre : %s", entity_id, err)
+            return  # on réessaiera au prochain démarrage
+        st = self.hass.states.get(entity_id)
+        cur = _float(st.attributes.get("current_temperature")) if st else None
+        self.data.pop("unstick", None)
+        self._room_points.pop(entity_id, None)
+        if cur is not None and orig is not None:
+            self.data["unstick_check"] = {"entity": entity_id, "t": time.time(), "room": cur, "target": orig}
+        self._save()
+
+    async def _async_check_unstick(self, now: float) -> None:
+        check = self.data.get("unstick_check")
+        if not check or now - float(check["t"]) < UNSTICK_CHECK:
+            return
+        self.data.pop("unstick_check", None)
+        self._save()
+        st = self.hass.states.get(check["entity"])
+        cur = _float(st.attributes.get("current_temperature")) if st else None
+        tgt = _float(st.attributes.get("temperature")) if st else None
+        if cur is None or tgt is None:
+            return
+        name = st.attributes.get("friendly_name", check["entity"])
+        if trv_still_stuck(float(check["room"]), cur, tgt):
+            message = (
+                f"{name} : toujours {cur:g} °C pour {tgt:g} °C une heure après la manœuvre. Vanne toujours bloquée : "
+                "démonter la tête, appuyer plusieurs fois sur le pointeau, remettre les piles."
+            )
+        else:
+            message = f"{name} : la pièce redescend après la manœuvre de la vanne ({cur:g} °C pour {tgt:g} °C). Vanne débloquée."
+        _LOGGER.warning(message)
+        await self._async_notify("Vanne bloquée", message, "trv")
 
     async def _async_power_watchdog(self) -> None:
         """Prise de la chaudière trouvée éteinte hors redémarrage (coupure secteur pendant un cycle, fausse
