@@ -32,6 +32,7 @@ CATALOG: dict[str, dict[str, str]] = {
         "pente/décalage indisponibles": "slope/shift unavailable",
         "évalué, rien à changer": "evaluated, nothing to change",
         "proposition (simulation)": "proposal (dry run)",
+        "proposition à confirmer la nuit prochaine": "proposal to be confirmed next night",
         "ajustement appliqué": "adjustment applied",
         # notifications
         "Chaudière : alerte": "Boiler: alert",

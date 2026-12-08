@@ -40,8 +40,8 @@ const EN = {
   "Eau chaude": "Hot water",
   "Diagnostic": "Diagnostics",
   // Actions, confirmations et messages
-  "Activer l'ajustement automatique ?\n\nChaque nuit, l'optimiseur modifiera lui-même la courbe de la chaudière (au plus ±{slope} de pente et ±{shift} K de décalage).":
-    "Enable automatic adjustment?\n\nEvery night, the optimizer will change the boiler's heating curve by itself (at most ±{slope} slope and ±{shift} K shift).",
+  "Activer l'ajustement automatique ?\n\nL'optimiseur modifiera lui-même la courbe de la chaudière quand la même correction sort deux nuits de suite (au plus ±{slope} de pente et ±{shift} K de décalage).":
+    "Enable automatic adjustment?\n\nThe optimizer will change the boiler's heating curve by itself when the same correction comes out two nights in a row (at most ±{slope} slope and ±{shift} K shift).",
   "Ajustement automatique activé": "Automatic adjustment enabled",
   "Mode simulation : plus aucune modification automatique": "Dry run mode: no more automatic changes",
   "Évaluation lancée": "Evaluation started",
@@ -948,8 +948,8 @@ class HeatingCurvePanel extends HTMLElement {
     if (a === "toggle-auto") {
       const on = !this._data.auto;
       if (on && !await this._confirm(t(
-        "Activer l'ajustement automatique ?\n\nChaque nuit, l'optimiseur modifiera lui-même la courbe " +
-        "de la chaudière (au plus ±{slope} de pente et ±{shift} K de décalage).",
+        "Activer l'ajustement automatique ?\n\nL'optimiseur modifiera lui-même la courbe de la chaudière " +
+        "quand la même correction sort deux nuits de suite (au plus ±{slope} de pente et ±{shift} K de décalage).",
         { slope: fmt(s.max_slope_step), shift: fmt(s.max_shift_step, 0) },
       ))) return;
       await this._hass.callService("switch", on ? "turn_on" : "turn_off", { entity_id: this._data.own.auto });

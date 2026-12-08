@@ -124,6 +124,7 @@ SHIFT_RETRY_SECONDS = 300
 HEATING_FILTER_VERSION = 2
 DHW_RISE_K = 1.0  # le ballon monte pendant que la pompe tourne : c'est l'eau chaude, pas le chauffage
 HEATING_RECENT_SECONDS = 3600
+AUTO_CONFIRM_MIN_GAP = 12 * 3600  # deux évaluations nocturnes distinctes, pas deux clics sur « Évaluer »
 EARLY_MIN_SAMPLES = 24  # avant le minimum réglé, on évalue dès que l'écart est stable, mais pas sous 4 h de mesures
 RESTART_OFF_SECONDS = 30  # coupure de l'alimentation : la chaudière et le Vitotrol (alimenté par le bus) repartent
 AUTO_RESTART_INTERVAL = 86400  # au plus un redémarrage automatique par jour
@@ -147,6 +148,14 @@ def _sample_error(sample: dict) -> float:
 def _ts(value) -> float:
     """Horodatage (s) d'une ligne de statistiques, quel que soit son format."""
     return value if isinstance(value, (int, float)) else value.timestamp()
+
+
+def confirmed_proposal(previous: dict | None, current: dict, last_change: float, now: float) -> bool:
+    """La proposition de cette nuit est-elle la même que celle d'une évaluation précédente, faite avec la
+    courbe actuelle et au moins 12 h plus tôt ?"""
+    if not previous or float(previous.get("t") or 0) <= last_change or now - float(previous["t"]) < AUTO_CONFIRM_MIN_GAP:
+        return False
+    return all(abs(float(previous.get(k, -999)) - float(current[k])) < 1e-6 for k in ("slope", "shift", "new_slope", "new_shift"))
 
 
 def _float(value) -> float | None:
@@ -1016,6 +1025,7 @@ class HeatingCurveOptimizer:
             return
 
         proposal = compute_proposal(samples, slope, shift, self.settings)
+        previous = self.data.get("last_proposal")
         self.data["last_proposal"] = {"t": time.time(), **proposal.as_dict()}
         self._save()
         summary = (
@@ -1036,6 +1046,12 @@ class HeatingCurveOptimizer:
                 ],
             )
             self._set_status("proposition (simulation)")
+        elif not confirmed_proposal(previous, proposal.as_dict(), float(self.data["last_change"]), time.time()):
+            # Ajustement automatique : la même correction doit sortir deux nuits de suite. Une proposition
+            # isolée, à la limite de la tolérance (06/12/2026 : 0,7/12 → 0,6/14, « rien à changer » la nuit
+            # suivante), ferait faire le yoyo à la courbe, chaque changement remettant les mesures à zéro.
+            _LOGGER.info("Ajustement automatique en attente de confirmation la nuit prochaine")
+            self._set_status("proposition à confirmer la nuit prochaine")
         else:
             await self._async_apply(proposal, summary)
 
