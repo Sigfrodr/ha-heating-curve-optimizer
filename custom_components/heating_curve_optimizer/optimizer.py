@@ -82,6 +82,8 @@ from .analysis import (
     drop_frozen_samples,
     long_setback,
     recovery_over,
+    drop_warmup_samples,
+    warming_up,
     trv_still_stuck,
     trv_stuck_open,
     evaluate_alerts,
@@ -233,6 +235,11 @@ class HeatingCurveOptimizer:
             self.data["recovery_since"] = back  # remontée encore en cours au déploiement : finie à la consigne
             self.data["recovery_cleanup"] = True
             self._save()
+        if not self.data.get("warmup_cleanup"):
+            # Mesures de relance du matin collectées avant l'existence de la détection (v0.8.14)
+            self.data["samples"] = drop_warmup_samples(self.data["samples"], self.settings.deadband)
+            self.data["warmup_cleanup"] = True
+            self._save()
         if sources := self._heating_activity_entities():
             self._unsubs.append(
                 async_track_state_change_event(self.hass, sources, self._on_heating_activity)
@@ -373,11 +380,15 @@ class HeatingCurveOptimizer:
                 old_monitored = old[0] != "off" and str(old[1]).lower() in programs
                 if long_setback(old_monitored, (now - float(old_since)) / 3600):
                     self.data["recovery_since"] = now  # retour d'absence : la remontée ne dit rien de la courbe
+                if not old_monitored:
+                    self.data["warmup"] = []  # fin de nuit en réduit : suivre la relance
             self.data["regime"], self.data["regime_since"] = regime, now
             self._save()
         regime_since = float(self.data.get("regime_since") or now)
         settle = float(self.cfg[CONF_SETTLE_MINUTES]) * 60
         multi = self._multi_room_error(room, target)
+        if self.data.get("warmup") is not None and room is not None and program.lower() in programs:
+            self.data["warmup"].append([now, room])
 
         if state.state == "off":
             status = "chauffage arrêté"
@@ -393,6 +404,8 @@ class HeatingCurveOptimizer:
             status = "stabilisation (programme/consigne)"
         elif self._recovering(now, room, target):
             status = "remontée après une absence (mesure ignorée)"
+        elif self._warming_up(now, room, target):
+            status = "relance du matin (mesure ignorée)"
         elif now - self.data["last_change"] < settle:
             status = "stabilisation (après ajustement)"
         elif self.pilot.mode == "active" and (self.data.get("control_state") or {}).get("mode") != "confort":
@@ -412,6 +425,16 @@ class HeatingCurveOptimizer:
             self._save()
             status = "collecte (sonde de référence)" if source else "collecte"
         self._set_status(status)
+
+    def _warming_up(self, now: float, room: float | None, target: float | None) -> bool:
+        points = self.data.get("warmup")
+        if points is None:
+            return False
+        if warming_up(points, now, room, target, self.settings.deadband):
+            return True
+        self.data.pop("warmup", None)
+        self._save()
+        return False
 
     def _recovering(self, now: float, room: float | None, target: float | None) -> bool:
         since = self.data.get("recovery_since")

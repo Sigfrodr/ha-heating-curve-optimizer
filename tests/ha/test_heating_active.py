@@ -239,3 +239,31 @@ async def test_recovery_after_holiday_skips_samples(hass: HomeAssistant, vicare)
     await optimizer._async_sample()
     assert not optimizer.data.get("recovery_since")
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_morning_warmup_skips_samples_until_plateau(hass: HomeAssistant, vicare):
+    entry = await _pilot_entry(hass, rooms_demand=True)
+    optimizer = entry.runtime_data
+    attrs = dict(hass.states.get("climate.vicare_heating").attributes)
+    hass.states.async_set("climate.vicare_heating", "auto", {**attrs, "active_vicare_program": "reduced", "temperature": 19})
+    await optimizer._async_sample()
+    optimizer.data["regime_since"] -= 6 * 3600
+    optimizer.data["samples"] = []
+
+    async def at(room):
+        hass.states.async_set("climate.vicare_heating", "auto", {
+            **attrs, "active_vicare_program": "comfort", "temperature": 21,
+            "current_temperature": room, "room_temperature": room})
+        optimizer.data["heating_active_at"] = time.time()
+        await optimizer._async_sample()
+
+    await at(19.4)
+    assert not optimizer.data.get("recovery_since")
+    optimizer.data["warmup"] = [[time.time() - 3 * 3600, 19.4], [time.time() - 2.1 * 3600, 19.6]]
+    await at(20.0)
+    assert optimizer.status == "relance du matin (mesure ignorée)" and optimizer.data["samples"] == []
+    # palier sous la consigne : la courbe est en cause, la collecte reprend
+    optimizer.data["warmup"] = [[time.time() - 4 * 3600, 19.8], [time.time() - 2.1 * 3600, 20.0]]
+    await at(20.0)
+    assert optimizer.data.get("warmup") is None and len(optimizer.data["samples"]) == 1
+    await hass.config_entries.async_unload(entry.entry_id)

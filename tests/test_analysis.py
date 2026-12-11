@@ -10,6 +10,7 @@ from analysis import (  # noqa: E402
     burner_stats,
     catch_up_since,
     drop_frozen_samples,
+    drop_warmup_samples,
     effective_error,
     evaluate_alerts,
     failsafe_action,
@@ -20,6 +21,7 @@ from analysis import (  # noqa: E402
     room_frozen,
     trv_still_stuck,
     trv_stuck_open,
+    warming_up,
 )
 
 
@@ -197,3 +199,25 @@ def test_trv_stuck_open():
     assert not trv_stuck_open(rising[:5], 40 * m)
     # vérification une heure après la manœuvre
     assert trv_still_stuck(24.0, 24.1, 17) and not trv_still_stuck(24.0, 23.2, 17) and not trv_still_stuck(24, 19, 17)
+
+
+def test_morning_warmup():
+    h = 3600
+    rising = [[i * h, 19.0 + 0.2 * i] for i in range(9)]
+    assert warming_up(rising[:2], 1 * h, 19.2, 21, 0.3)  # moins de 2 h de recul
+    assert warming_up(rising[:5], 4 * h, 19.8, 21, 0.3)  # monte encore
+    assert not warming_up(rising, 9 * h, 20.7, 21, 0.3)  # consigne atteinte
+    # grand froid (09/12/2026) : palier sous la consigne, la courbe est trop basse, la mesure compte
+    assert not warming_up([[i * h, 20.4] for i in range(4)], 3 * h, 20.4, 21, 0.3)
+    assert not warming_up(rising, 10 * h, 20.0, 21, 0.3)  # au plus 10 h
+    assert not warming_up([], 3 * h, 19, 21, 0.3)
+
+
+def test_drop_warmup_samples():
+    def day(start, temps):
+        return [{"t": start + i * 1800, "room": t, "target": 21} for i, t in enumerate(temps)]
+
+    warm = day(0, [19.4, 19.6, 19.8, 20.0, 20.2, 20.4, 20.6, 20.8, 21.0, 21.0])
+    assert [s["room"] for s in drop_warmup_samples(warm, 0.3)] == [20.8, 21.0, 21.0]
+    plateau = day(86400, [20.3] * 10)
+    assert drop_warmup_samples(warm + plateau, 0.3)[-10:] == plateau

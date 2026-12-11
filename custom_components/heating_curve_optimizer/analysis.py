@@ -108,6 +108,51 @@ def recovery_over(since: float, now: float, room: float | None, target: float | 
     return room is not None and target is not None and room >= target - deadband
 
 
+WARMUP_MAX_HOURS = 10.0
+WARMUP_WINDOW_HOURS = 2.0
+WARMUP_RISE_K = 0.2  # en 2 h : en dessous, la pièce est sur un palier
+
+
+def warming_up(points: list, now: float, room: float | None, target: float | None, deadband: float) -> bool:
+    """Relance après une nuit en réduit : la pièce remonte-t-elle encore vers sa consigne ?
+
+    points = [[horodatage, ambiance]] depuis le retour au confort. Tant que la pièce monte, son écart
+    mesure le refroidissement de la nuit, pas la courbe (10/12/2026 : −1,3 K à 7 h, −0,1 K à 19 h).
+    Un palier sous la consigne est en revanche une vraie insuffisance de la courbe (grand froid) : il doit
+    compter, sinon l'optimiseur ne verrait jamais une courbe trop basse. Seuils empiriques.
+    """
+    if not points or room is None or target is None or room >= target - deadband:
+        return False
+    if now - points[0][0] >= WARMUP_MAX_HOURS * 3600:
+        return False
+    before = [p for p in points if now - p[0] >= WARMUP_WINDOW_HOURS * 3600]
+    if not before:
+        return True  # pas encore 2 h de recul
+    return room - before[-1][1] >= WARMUP_RISE_K - 1e-6
+
+
+def drop_warmup_samples(samples: list[dict], deadband: float) -> list[dict]:
+    """Retire des mesures déjà collectées celles des relances (rejeu approché : faute de points avant la
+    première mesure du jour, on regarde si la pièce a encore monté dans les 2 h suivantes)."""
+    window, keep, i = WARMUP_WINDOW_HOURS * 3600, [], 0
+    while i < len(samples):
+        j = i + 1
+        while j < len(samples) and samples[j]["t"] - samples[j - 1]["t"] < 4 * 3600:
+            j += 1
+        group, k = samples[i:j], 0
+        while k < len(group):
+            s = group[k]
+            later = [x for x in group[k + 1:] if x["t"] - s["t"] <= window + 60]
+            if s["room"] >= s["target"] - deadband or s["t"] - group[0]["t"] >= (WARMUP_MAX_HOURS - 2) * 3600:
+                break
+            if not later or later[-1]["room"] - s["room"] < WARMUP_RISE_K - 1e-6:
+                break
+            k += 1
+        keep += group[k:]
+        i = j
+    return keep
+
+
 # ------------------------------------------------------------------ cycles brûleur
 
 
