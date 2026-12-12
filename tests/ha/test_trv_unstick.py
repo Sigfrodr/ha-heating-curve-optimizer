@@ -62,3 +62,36 @@ async def test_target_set_by_schedule_during_strokes_is_kept(hass: HomeAssistant
     assert optimizer.data["unstick"]["orig"] == 19
     optimizer.data.pop("unstick")
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_no_manoeuvre_in_sun_or_without_vicare(hass: HomeAssistant, vicare, monkeypatch):
+    from .conftest import OUTSIDE
+
+    monkeypatch.setattr(opt, "UNSTICK_STEP_S", 0)
+    entry = await _pilot_entry(hass, rooms_demand=False)
+    optimizer = entry.runtime_data
+    hass.states.async_set("climate.chambre", "heat", {"current_temperature": 21.1, "temperature": 17,
+                                                       "hvac_action": "idle", "friendly_name": "Chambre"})
+    now = time.time()
+
+    def rising():
+        optimizer._room_points["climate.chambre"] = [(now - (9 - i) * 600, 19.5 + 0.2 * i, 17.0) for i in range(9)]
+
+    # de jour, couverture inconnue (12/12/2026) : rien
+    hass.states.async_set("sun.sun", "above_horizon", {"elevation": 20})
+    rising()
+    await optimizer._async_watch_valves()
+    assert not optimizer.data.get("unstick")
+    # nuit, mais ViCare déconnecté (température extérieure indisponible) : rien
+    hass.states.async_set("sun.sun", "below_horizon", {"elevation": -10})
+    hass.states.async_set(OUTSIDE, "unavailable")
+    rising()
+    await optimizer._async_watch_valves()
+    assert not optimizer.data.get("unstick")
+    # contrôle : la nuit, ViCare connecté, la même montée déclenche la manœuvre
+    hass.states.async_set(OUTSIDE, "3.0")
+    rising()
+    await optimizer._async_watch_valves()
+    assert optimizer.data.get("unstick")
+    await optimizer._unstick_task
+    await hass.config_entries.async_unload(entry.entry_id)

@@ -21,6 +21,7 @@ from analysis import (  # noqa: E402
     room_frozen,
     trv_still_stuck,
     trv_stuck_open,
+    valve_check_margin,
     warming_up,
 )
 
@@ -221,3 +222,21 @@ def test_drop_warmup_samples():
     assert [s["room"] for s in drop_warmup_samples(warm, 0.3)] == [20.8, 21.0, 21.0]
     plateau = day(86400, [20.3] * 10)
     assert drop_warmup_samples(warm + plateau, 0.3)[-10:] == plateau
+
+
+def test_valve_check_margin_and_sun():
+    assert valve_check_margin(-10, None) == 3.0  # nuit
+    assert valve_check_margin(20, 62) is None  # éclaircies du 12/12/2026 : pas de détection
+    assert valve_check_margin(20, None) is None  # couverture inconnue : prudence
+    assert valve_check_margin(20, 95) == 4.0  # ciel couvert : marge plus large
+    m = 60
+    # 12/12/2026 : chambre parentale 18,5 → 20,0 °C au soleil pour 17 °C, de jour par ciel couvert : pas assez
+    sunny = [(i * 10 * m, 18.5 + 0.17 * i, 17) for i in range(10)]
+    assert trv_stuck_open(sunny, 90 * m, 3.0) and not trv_stuck_open(sunny, 90 * m, 4.0)
+
+
+def test_outside_unavailable_alert():
+    base = dict(pressure=1.2, min_pressure=0.9, climate_unavailable_minutes=0, frost_protection=False, burner=None,
+                short_cycle_minutes=10)
+    assert "outside_unavailable" in evaluate_alerts(AlertInputs(**base, outside_unavailable_minutes=90))
+    assert "outside_unavailable" not in evaluate_alerts(AlertInputs(**base, outside_unavailable_minutes=30))

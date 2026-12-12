@@ -74,6 +74,7 @@ CATALOG: dict[str, dict[str, str]] = {
         "Pression d'eau basse : {p} bar (minimum {m} bar). Remettre de l'eau dans le circuit.":
             "Low water pressure: {p} bar (minimum {m} bar). Top up the heating circuit.",
         "Chaudière injoignable via ViCare depuis {n} min.": "Boiler unreachable through ViCare for {n} min.",
+        "Température extérieure indisponible depuis {n} min : connexion de la chaudière à vérifier (ViCare à reconnecter dans Home Assistant). Plus aucune mesure en attendant.": "Outdoor temperature unavailable for {n} min: check the boiler connection (reconnect ViCare in Home Assistant). No samples until then.",
         "Protection antigel de la chaudière active.": "Boiler frost protection is active.",
         "Température ambiante figée à {v} °C depuis {h} h alors que le brûleur a démarré {n} fois : "
         "thermostat d'ambiance à vérifier (le redémarrer s'il est éteint). Les mesures sont ignorées en attendant.":

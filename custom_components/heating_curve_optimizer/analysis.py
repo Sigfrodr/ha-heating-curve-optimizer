@@ -10,9 +10,25 @@ from dataclasses import dataclass
 STUCK_OPEN_ABOVE_K = 3.0  # pièce au-dessus de sa consigne
 STUCK_OPEN_RISE_K = 0.5  # et qui monte encore
 STUCK_OPEN_WINDOW_MIN = 80.0  # sur au moins 80 min, consigne inchangée
+STUCK_OPEN_ABOVE_DAY_K = 4.0  # de jour, par ciel couvert seulement
+OVERCAST_PCT = 80.0
 
 
-def trv_stuck_open(points: list[tuple[float, float, float]], now: float) -> bool:
+def valve_check_margin(sun_elevation: float | None, cloud: float | None) -> float | None:
+    """Écart exigé au-dessus de la consigne, ou None : pas de détection.
+
+    De jour, une chambre au soleil prend 1,5 K en une heure malgré une vanne fermée (chambre parentale le
+    12/12/2026, éclaircies, prévision ≥ 60 % de nuages) : on ne conclut que par ciel couvert confirmé, avec
+    une marge plus large. La nuit et après le coucher du soleil, la règle de base s'applique.
+    """
+    if sun_elevation is None or sun_elevation <= 0:
+        return STUCK_OPEN_ABOVE_K
+    if cloud is not None and cloud >= OVERCAST_PCT:
+        return STUCK_OPEN_ABOVE_DAY_K
+    return None
+
+
+def trv_stuck_open(points: list[tuple[float, float, float]], now: float, above: float = STUCK_OPEN_ABOVE_K) -> bool:
     """Vanne thermostatique bloquée ouverte ? points = [(horodatage, ambiance, consigne)] de la pièce.
 
     Une vanne qui ferme laisse la pièce redescendre vers sa consigne ; bloquée ouverte, la pièce monte tant
@@ -25,7 +41,7 @@ def trv_stuck_open(points: list[tuple[float, float, float]], now: float) -> bool
     _, room, target = recent[-1]
     if any(p[2] != target for p in recent):
         return False  # consigne changée : la pièce rattrape ou redescend, rien à conclure
-    return room >= target + STUCK_OPEN_ABOVE_K and room - min(p[1] for p in recent) >= STUCK_OPEN_RISE_K
+    return room >= target + above and room - min(p[1] for p in recent) >= STUCK_OPEN_RISE_K
 
 
 def trv_still_stuck(room_end: float, room_now: float, target: float) -> bool:
@@ -205,6 +221,7 @@ class AlertInputs:
     room_frozen: tuple[float, float, int] | None = None  # (valeur, heures, démarrages brûleur)
     room_diverging: tuple[float, float, float] | None = None  # (ambiance, référence, minutes)
     failsafe: tuple[float, float] | None = None  # (référence, consigne abaissée)
+    outside_unavailable_minutes: float = 0.0
 
 
 def evaluate_alerts(i: AlertInputs) -> dict[str, str]:
@@ -218,6 +235,11 @@ def evaluate_alerts(i: AlertInputs) -> dict[str, str]:
     if i.climate_unavailable_minutes >= 30:
         alerts["unavailable"] = (
             f"Chaudière injoignable via ViCare depuis {int(i.climate_unavailable_minutes)} min."
+        )
+    if i.outside_unavailable_minutes >= 60 and i.climate_unavailable_minutes < 30:
+        alerts["outside_unavailable"] = (
+            f"Température extérieure indisponible depuis {int(i.outside_unavailable_minutes)} min : connexion de "
+            "la chaudière à vérifier (ViCare à reconnecter dans Home Assistant). Plus aucune mesure en attendant."
         )
     if i.frost_protection:
         alerts["frost"] = "Protection antigel de la chaudière active."

@@ -85,6 +85,7 @@ from .analysis import (
     drop_warmup_samples,
     warming_up,
     trv_still_stuck,
+    valve_check_margin,
     trv_stuck_open,
     evaluate_alerts,
     failsafe_action,
@@ -191,6 +192,7 @@ class HeatingCurveOptimizer:
             "overconsumption_log": [],
         }
         self._unavailable_since: float | None = None
+        self._outside_missing_since: float | None = None
         self._vicare_reload_at = 0.0
         self.pilot = HeatingPilot(self)
         self._store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
@@ -566,14 +568,22 @@ class HeatingCurveOptimizer:
         await self._async_check_unstick(now)
         if not self.cfg.get(CONF_TRV_UNSTICK) or self.data.get("unstick"):
             return
+        climate = self.hass.states.get(self.cfg[CONF_CLIMATE])
+        outside = self.hass.states.get(self.cfg[CONF_OUTSIDE])
+        if climate is None or climate.state == "unavailable" or outside is None or _float(outside.state) is None:
+            return  # ViCare déconnecté : l'état du brûleur et de la pompe est figé, la chauffe n'est pas sûre
         if not self._heating_recently_active(now) or self._solar_gain():
             return  # sans chauffe ou par grand soleil, une pièce chaude ne dit rien de sa vanne
+        sun = self.hass.states.get("sun.sun")
+        margin = valve_check_margin(_float(sun.attributes.get("elevation")) if sun else None, self._cloud_cover())
+        if margin is None:
+            return  # de jour sans ciel couvert confirmé : le soleil peut chauffer une pièce vanne fermée
         last = self.data.setdefault("unstick_last", {})
         for entity_id in rooms:
             st = self.hass.states.get(entity_id)
             if st is None or st.attributes.get("window_open") or now - float(last.get(entity_id) or 0) < UNSTICK_INTERVAL:
                 continue
-            if trv_stuck_open(self._room_points.get(entity_id, []), now):
+            if trv_stuck_open(self._room_points.get(entity_id, []), now, margin):
                 _, cur, tgt = self._room_points[entity_id][-1]
                 name = st.attributes.get("friendly_name", entity_id)
                 _LOGGER.warning("Vanne de %s probablement bloquée ouverte (%s °C pour %s °C) : manœuvre", name, cur, tgt)
@@ -863,6 +873,12 @@ class HeatingCurveOptimizer:
             readings.append(RoomReading(entity_id, cur - tgt, a.get("hvac_action") == "heating"))
         return effective_error(readings)
 
+    def _cloud_cover(self) -> float | None:
+        """Couverture nuageuse : état de la météo, sinon prévision de l'heure en cours ; None si inconnue."""
+        weather = self.hass.states.get(self.cfg.get(CONF_WEATHER) or "")
+        cloud = _float(weather.attributes.get("cloud_coverage")) if weather else None
+        return cloud if cloud is not None else self.pilot.cloud_cover_now()
+
     def _solar_gain(self) -> bool:
         """Soleil assez haut et ciel assez dégagé pour fausser la mesure."""
         if not self.cfg.get(CONF_SOLAR_FILTER) or not self.cfg.get(CONF_WEATHER):
@@ -896,6 +912,11 @@ class HeatingCurveOptimizer:
             self._unavailable_since = self._unavailable_since or now
         else:
             self._unavailable_since = None
+        outside_state = self.hass.states.get(self.cfg[CONF_OUTSIDE])
+        if outside_state is None or _float(outside_state.state) is None:
+            self._outside_missing_since = self._outside_missing_since or now
+        else:
+            self._outside_missing_since = None
         pressure = self._entity_float(self._device_entity("sensor", "supply_pressure"))
         if pressure is not None:
             day = dt_util.now().date().isoformat()
@@ -918,6 +939,8 @@ class HeatingCurveOptimizer:
                 room_diverging=tuple(self.data["room_diverging"]) if self.data.get("room_diverging") else None,
                 failsafe=(self._reference_raw(), self.data["failsafe"]["setpoint"])
                 if self.data.get("failsafe") and self._reference_raw() is not None else None,
+                outside_unavailable_minutes=(now - self._outside_missing_since) / 60
+                if self._outside_missing_since else 0,
             )
         )
         alerts.update(self.data["daily_alerts"])
