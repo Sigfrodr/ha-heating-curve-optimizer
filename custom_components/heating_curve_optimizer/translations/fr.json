@@ -50,7 +50,10 @@
               "demand_delay_minutes": "Délai sans demande avant la veille",
               "sun_anticipation": "Baisser d'1 °C quand un soleil franc est prévu",
               "write_budget": "Écritures ViCare autorisées par jour (pilote, courbe, eau chaude)",
-              "vicare_refresh_minutes": "Rafraîchir ViCare toutes les … min (0 = ViCare interroge lui-même chaque minute)"
+              "vicare_refresh_minutes": "Rafraîchir ViCare toutes les … min (0 = ViCare interroge lui-même chaque minute)",
+              "boost_shift": "Boost : hausse du décalage",
+              "boost_hours": "Boost : durée maximale",
+              "boost_on_return": "Boost automatique au retour d'une longue absence (pièce à 2 K au moins sous sa consigne)"
             }
           },
           "costs_report": {
@@ -171,6 +174,9 @@
       "auto": {
         "name": "Ajustement automatique"
       },
+      "boost": {
+        "name": "Boost de chauffage"
+      },
       "legionella": {
         "name": "Montée anti-légionelle hebdomadaire"
       }
@@ -184,6 +190,11 @@
       },
       "maintenance_done": {
         "name": "Entretien effectué"
+      }
+    },
+    "datetime": {
+      "return_at": {
+        "name": "Retour prévu"
       }
     },
     "binary_sensor": {

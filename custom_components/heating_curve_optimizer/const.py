@@ -55,6 +55,10 @@ CONF_BOILER_POWER = "boiler_power"
 CONF_BOILER_ENERGY = "boiler_energy"
 CONF_AUTO_RESTART = "auto_restart"
 CONF_TRV_UNSTICK = "trv_unstick"
+# Boost : décalage relevé temporairement, le temps que la maison refroidie revienne à sa consigne
+CONF_BOOST_SHIFT = "boost_shift"
+CONF_BOOST_HOURS = "boost_hours"
+CONF_BOOST_ON_RETURN = "boost_on_return"
 
 # Les clés de réglage portent le nom des champs de heating_curve.Settings
 TUNING_KEYS = (
@@ -107,6 +111,9 @@ DEFAULT_OPTIONS = {
     CONF_MAINTENANCE_MONTHS: 12.0,
     CONF_OVERCONSUMPTION_RATIO: 1.3,
     CONF_DAILY_CHECK_TIME: "06:30:00",
+    CONF_BOOST_SHIFT: 10.0,
+    CONF_BOOST_HOURS: 24.0,
+    CONF_BOOST_ON_RETURN: False,
     "write_budget": 8.0,
     "vicare_refresh_minutes": 0.0,
     "elec_price": 0.25,

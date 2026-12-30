@@ -37,6 +37,9 @@ from .const import (
     CONF_OUTSIDE,
     CONF_PROGRAMS,
     CONF_AUTO_RESTART,
+    CONF_BOOST_HOURS,
+    CONF_BOOST_ON_RETURN,
+    CONF_BOOST_SHIFT,
     CONF_TRV_UNSTICK,
     CONF_BOILER_ENERGY,
     CONF_BOILER_POWER,
@@ -80,6 +83,12 @@ from .analysis import (
     DIVERGENCE_K,
     DIVERGENCE_MINUTES,
     drop_frozen_samples,
+    BOOST_MARGIN_K,
+    BOOST_RETURN_MIN_K,
+    preheat_hours,
+    reheat_rate,
+    vicare_silence,
+    boost_end_reason,
     long_setback,
     recovery_over,
     drop_warmup_samples,
@@ -130,6 +139,14 @@ HEATING_RECENT_SECONDS = 3600
 AUTO_CONFIRM_MIN_GAP = 12 * 3600  # deux évaluations nocturnes distinctes, pas deux clics sur « Évaluer »
 EARLY_MIN_SAMPLES = 24  # avant le minimum réglé, on évalue dès que l'écart est stable, mais pas sous 4 h de mesures
 RESTART_OFF_SECONDS = 30  # coupure de l'alimentation : la chaudière et le Vitotrol (alimenté par le bus) repartent
+CURVE_CHECK_SECONDS = 540  # délai avant de contrôler qu'une courbe écrite est bien relue
+CURVE_MAX_TRIES = 6
+RETURN_GRACE = 12 * 3600  # la date de retour est oubliée 12 h après, si la chaudière n'est jamais repartie
+VICARE_LIVE_KEYS = (  # valeurs qui bougent sans cesse quand la passerelle répond
+    "supply_temperature", "boiler_supply_temperature", "outside_temperature", "burner_modulation", "burner_starts",
+    "dhw_storage_temperature", "hotwater_out_temperature", "hot_water_out_temperature",
+)
+BOOST_MAX_TRIES = 6  # écritures du décalage relevé, si ViCare ne le confirme pas
 AUTO_RESTART_INTERVAL = 86400  # au plus un redémarrage automatique par jour
 RESTART_BURNER_WAIT = 1800  # attendre la fin d'un cycle brûleur, 30 min au plus
 VICARE_RELOAD_INTERVAL = 900  # rechargement de ViCare sans entités : toutes les 15 min au plus
@@ -348,12 +365,15 @@ class HeatingCurveOptimizer:
     async def _async_sample(self, _now=None) -> None:
         state = self.hass.states.get(self.cfg[CONF_CLIMATE])
         room = self._room_temperature(state)
-        self._watch_room(room)
+        self._track_vicare(state)
+        if not self.vicare_silent_minutes:  # valeurs figées par ViCare : la sonde n'y est pour rien
+            self._watch_room(room)
         await self._async_auto_restart()
         await self._async_power_watchdog()
         await self._async_failsafe(state)
         await self._async_monitor(state)
-        await self._async_watch_valves()
+        if not self.vicare_silent_minutes:  # état du brûleur figé
+            await self._async_watch_valves()
         if state is None or state.state == "unavailable":
             self._set_status("climate indisponible")
             return
@@ -371,6 +391,9 @@ class HeatingCurveOptimizer:
             room, source = ref, "ref"  # sonde d'ambiance défaillante : la référence prend le relais
 
         now = time.time()
+        await self._async_return_tick(state, room)
+        await self._async_boost_tick(state, room, target)
+        await self._async_check_curve()
         # Régime mémorisé : un redémarrage de HA ou un rechargement ne relance pas la stabilisation.
         # « comfort » et « comfortEnergySaving » alternent selon la demande de chaleur, à consigne égale :
         # même régime. Un programme momentanément absent (rechargement de ViCare) ne compte pas.
@@ -380,8 +403,18 @@ class HeatingCurveOptimizer:
             old, old_since = self.data.get("regime"), self.data.get("regime_since")
             if old and old_since:
                 old_monitored = old[0] != "off" and str(old[1]).lower() in programs
-                if long_setback(old_monitored, (now - float(old_since)) / 3600):
-                    self.data["recovery_since"] = now  # retour d'absence : la remontée ne dit rien de la courbe
+                if old_monitored:
+                    self.data.pop("away_since", None)
+                else:
+                    # vacances puis veille (29/12/2026, 23:57) : une seule et même absence
+                    self.data.setdefault("away_since", float(old_since))
+                if state.state != "off" and program.lower() in programs:
+                    away = float(self.data.pop("away_since", None) or old_since)
+                    if long_setback(old_monitored, (now - away) / 3600):
+                        self.data["recovery_since"] = now  # retour d'absence : la remontée ne dit rien de la courbe
+                        if (self.cfg.get(CONF_BOOST_ON_RETURN) and not self.boost and room is not None
+                                and room <= target - BOOST_RETURN_MIN_K):
+                            await self._async_boost_on_return()
                 if not old_monitored:
                     self.data["warmup"] = []  # fin de nuit en réduit : suivre la relance
             self.data["regime"], self.data["regime_since"] = regime, now
@@ -398,6 +431,10 @@ class HeatingCurveOptimizer:
             status = f"programme {program} non surveillé"
         elif target is None or outside is None or (room is None and multi is None):
             status = "mesure manquante"
+        elif self.vicare_silent_minutes:
+            status = "ViCare muet (mesure ignorée)"
+        elif self.boost:
+            status = "boost en cours (mesure ignorée)"
         elif self.room_faulty and source is None:
             status = "sonde d'ambiance figée (mesure ignorée)"
         elif outside >= float(self.cfg[CONF_HEATING_LIMIT]):
@@ -488,13 +525,18 @@ class HeatingCurveOptimizer:
         starts = self._entity_float(self._device_entity("sensor", "burner_starts"))
         watch = self.data.get("room_watch")
         if not watch or watch["value"] != room:
-            watch = self.data["room_watch"] = {"value": room, "since": now, "starts": starts}
+            watch = self.data["room_watch"] = {"value": room, "since": now, "starts": starts, "ref": self._reference_raw()}
             self.data["room_frozen"] = None
         if watch.get("starts") is None:
             watch["starts"] = starts
         hours = (now - watch["since"]) / 3600
         burner = starts - watch["starts"] if starts is not None and watch["starts"] is not None else None
-        if room_frozen(hours, burner):
+        raw = self._reference_raw()
+        if raw is not None:
+            if watch.get("ref") is None:
+                watch["ref"] = raw
+            watch["move"] = max(float(watch.get("move") or 0), abs(raw - watch["ref"]))
+        if room_frozen(hours, burner, watch.get("move")):
             self.data["room_frozen"] = [room, hours, int(burner)]
 
         ref = self._reference_room()
@@ -531,6 +573,12 @@ class HeatingCurveOptimizer:
     async def _async_auto_restart(self) -> None:
         """Redémarrage automatique de la chaudière (une fois par jour au plus) quand la sonde est bloquée."""
         if not (self.cfg.get(CONF_AUTO_RESTART) and self.cfg.get(CONF_BOILER_SWITCH)) or not self._room_stuck():
+            self.data.pop("stuck_seen", None)
+            return
+        climate = self.hass.states.get(self.cfg[CONF_CLIMATE])
+        if climate is None or climate.state in ("off", "unavailable", "unknown") or self.vicare_silent_minutes:
+            # Chauffage arrêté (vacances, veille) : une sonde bloquée est sans effet, alors qu'une coupure peut
+            # laisser la passerelle ViCare hors ligne (30/12/2026, 05:47 → 14:12 : relance à distance impossible)
             self.data.pop("stuck_seen", None)
             return
         now = time.time()
@@ -939,6 +987,7 @@ class HeatingCurveOptimizer:
                 room_diverging=tuple(self.data["room_diverging"]) if self.data.get("room_diverging") else None,
                 failsafe=(self._reference_raw(), self.data["failsafe"]["setpoint"])
                 if self.data.get("failsafe") and self._reference_raw() is not None else None,
+                vicare_silent_minutes=self.vicare_silent_minutes,
                 outside_unavailable_minutes=(now - self._outside_missing_since) / 60
                 if self._outside_missing_since else 0,
             )
@@ -1047,6 +1096,9 @@ class HeatingCurveOptimizer:
         await self.async_evaluate()
 
     async def async_evaluate(self) -> None:
+        if self.boost:
+            self._set_status("boost en cours (mesure ignorée)")  # le décalage lu n'est pas celui de la courbe
+            return
         samples = [
             Sample(outside=s["outside"], room=s["target"] + _sample_error(s), target=s["target"])
             for s in self.data["samples"]
@@ -1114,11 +1166,308 @@ class HeatingCurveOptimizer:
         slope, shift = self._current_curve()
         if slope is None or shift is None:
             raise ValueError("pente/décalage indisponibles")
+        if self.boost:
+            self.data["boost"] = None  # courbe choisie pendant un boost : elle le remplace
+        self.data["curve_check"] = None
+        self._save()
         proposal = Proposal(slope, shift, new_slope, new_shift, self.mean_error or 0.0, reason)
         if not proposal.changed:
             return
         summary = f"Pente {slope} → {new_slope}, décalage {shift} → {new_shift} ({reason})."
         await self._async_apply(proposal, summary)
+
+    # ------------------------------------------------- ViCare muet, ordres vérifiés
+
+    def _track_vicare(self, climate_state) -> None:
+        """Date du dernier changement d'une valeur transmise par la chaudière."""
+        registry = er.async_get(self.hass)
+        climate = registry.async_get(self.cfg[CONF_CLIMATE])
+        if climate is None or climate.config_entry_id is None:
+            return
+        values = {
+            e.entity_id: value
+            for e in er.async_entries_for_config_entry(registry, climate.config_entry_id)
+            if e.domain == "sensor" and e.translation_key in VICARE_LIVE_KEYS
+            and (value := self._entity_float(e.entity_id)) is not None
+        }
+        if (room := self._room_temperature(climate_state)) is not None and not self.cfg.get(CONF_ROOM):
+            values["room"] = room
+        now = time.time()
+        seen = self.data.get("vicare_seen")
+        old = (seen or {}).get("values") or {}
+        if not seen or any(old.get(k) != v for k, v in values.items()):
+            self.data["vicare_seen"] = {"t": now, "at": now, "values": {**old, **values}}
+            return
+        if now - seen["at"] > 1800:
+            seen["t"] += now - seen["at"]  # HA arrêté entre-temps : ce n'est pas un silence de ViCare
+        seen["at"] = now
+
+    @property
+    def vicare_silent_minutes(self) -> float:
+        """Minutes sans aucune nouvelle valeur au-delà du délai admis, 0 si ViCare répond."""
+        seen = self.data.get("vicare_seen")
+        if not seen or len(seen["values"]) < 4:  # trop peu de valeurs pour conclure
+            return 0.0
+        climate = self.hass.states.get(self.cfg[CONF_CLIMATE])
+        restarts = self.data.get("boiler_restarts") or []
+        return vicare_silence(
+            seen["t"], time.time(), climate is None or climate.state == "off", restarts[-1]["t"] if restarts else None
+        )
+
+    async def _async_check_curve(self) -> None:
+        """Courbe écrite mais jamais relue (30/12/2026, 13:05 : « ajustement appliqué », ordre perdu) : réécrite."""
+        check = self.data.get("curve_check")
+        now = time.time()
+        if not check or self._pending or self.boost or self.vicare_silent_minutes or now - check["t"] < CURVE_CHECK_SECONDS:
+            return
+        slope, shift = self._current_curve()
+        if slope is None or shift is None:
+            return
+        slope_ok, shift_ok = abs(slope - check["slope"]) < 0.05, abs(shift - check["shift"]) < 0.05
+        changed_elsewhere = not slope_ok and abs(slope - check["old_slope"]) >= 0.05 or (
+            not shift_ok and abs(shift - check["old_shift"]) >= 0.05
+        )
+        if (slope_ok and shift_ok) or changed_elsewhere:
+            self.data["curve_check"] = None
+            self._save()
+            return
+        if check["tries"] >= CURVE_MAX_TRIES:
+            self.data["curve_check"] = None
+            self._save()
+            await self._async_notify(
+                "Courbe de chauffe",
+                f"Courbe non confirmée par ViCare : pente {slope:g} et décalage {shift:g} toujours en place, "
+                f"au lieu de {check['slope']:g} et {check['shift']:g}.",
+            )
+            return
+        check["tries"] += 1
+        check["t"] = now
+        self._save()
+        # un seul réglage à la fois : ViCare relit l'autre dans son cache
+        entity, value = (
+            (self.cfg[CONF_SLOPE], check["slope"]) if not slope_ok else (self.cfg[CONF_SHIFT], check["shift"])
+        )
+        try:
+            await self._async_set_number(entity, value)
+        except Exception as err:  # noqa: BLE001  nouvel essai à la mesure suivante
+            _LOGGER.warning("Courbe : %s non écrit (%s)", entity, err)
+
+    # -------------------------------------------------------------- retour prévu
+
+    @property
+    def return_plan(self) -> dict | None:
+        return self.data.get("return_plan")
+
+    @property
+    def comfort_target(self) -> float:
+        value = self._entity_float(self._device_entity("number", "comfort_temperature"))
+        return value if value is not None else float(self.pilot.temps["comfort"])
+
+    @property
+    def preheat_start(self) -> float | None:
+        """Heure de relance pour que la maison soit chaude au retour (recalculée : la pièce refroidit)."""
+        plan = self.return_plan
+        if not plan:
+            return None
+        if plan.get("started"):
+            return plan["started"]
+        room = self._reference_room()  # lisible même chaudière injoignable
+        if room is None:
+            room = self._room_temperature(self.hass.states.get(self.cfg[CONF_CLIMATE]))
+        return plan["at"] - preheat_hours(room, self.comfort_target, self.data.get("reheat_rate")) * 3600
+
+    async def async_set_return(self, at: float) -> None:
+        if at <= time.time():
+            raise ValueError("la date de retour doit être dans le futur")
+        self.data["return_plan"] = {"at": at}
+        self._save()
+        self._set_status(self.status)
+
+    async def _async_return_tick(self, state, room: float | None) -> None:
+        plan = self.return_plan
+        if not plan:
+            return
+        now = time.time()
+        heating = state.state not in ("off", "unknown")
+        if heating and (plan.get("off_seen") or now >= plan["at"]):
+            if plan.get("started"):
+                message = "Chauffage relancé avant le retour, confirmé par ViCare."
+                if "holiday" in str(state.attributes.get("active_vicare_program") or "").lower():
+                    message = (
+                        "Chauffage relancé avant le retour, mais les vacances programmées dans ViCare sont encore "
+                        "actives : à arrêter dans l'appli, sinon la maison restera fraîche."
+                    )
+                await self._async_notify("Chauffage : retour", message, "return")
+            self.data["return_plan"] = None  # relancée (par nous ou à la main) : la date a servi
+            self._save()
+            return
+        if heating:
+            return  # date saisie avant le départ
+        if now >= plan["at"] + RETURN_GRACE:
+            self.data["return_plan"] = None
+            self._save()
+            return
+        plan["off_seen"] = True
+        if now < (self.preheat_start or 0):
+            self._save()
+            return
+        if not plan.get("started"):
+            plan["started"] = now
+            await self._async_notify(
+                "Chauffage : retour", "Relance du chauffage et de l'eau chaude avant le retour.", "return"
+            )
+        elif now - plan["started"] >= 3000 and not plan.get("alerted"):
+            plan["alerted"] = True
+            await self._async_notify(
+                "Chauffage : retour",
+                "La chaudière ne confirme pas la relance avant le retour : module de communication à redémarrer, "
+                "ou relance au thermostat. Les essais continuent.",
+                "return",
+            )
+        self._save()
+        await self._async_boiler_on()
+
+    async def _async_boiler_on(self) -> None:
+        """Chauffage en service et eau chaude rétablie ; répété à chaque mesure jusqu'à confirmation."""
+        calls = [("climate", "set_hvac_mode", {"entity_id": self.cfg[CONF_CLIMATE], "hvac_mode": "auto"})]
+        dhw = self._device_entity("select", "dhw_operating_mode")
+        if dhw is None:  # rattaché à un autre appareil ViCare selon les modèles
+            registry = er.async_get(self.hass)
+            climate = registry.async_get(self.cfg[CONF_CLIMATE])
+            entries = er.async_entries_for_config_entry(registry, climate.config_entry_id) if climate else []
+            dhw = next((e.entity_id for e in entries if e.translation_key == "dhw_operating_mode"), None)
+        dhw_state = self.hass.states.get(dhw) if dhw else None
+        if dhw_state is not None and dhw_state.state == "off":
+            options = [o for o in dhw_state.attributes.get("options") or [] if o != "off"]
+            if options:
+                option = "balanced" if "balanced" in options else options[0]
+                calls.append(("select", "select_option", {"entity_id": dhw, "option": option}))
+        for domain, service, data in calls:
+            try:
+                await self.hass.services.async_call(domain, service, data, blocking=True)
+                self.register_write()
+            except Exception as err:  # noqa: BLE001  ViCare injoignable : nouvel essai à la mesure suivante
+                _LOGGER.warning("Relance avant le retour : %s.%s a échoué (%s)", domain, service, err)
+
+    # -------------------------------------------------------------- boost
+
+    @property
+    def boost(self) -> dict | None:
+        """Boost en cours (ou décalage d'origine pas encore rendu), None sinon."""
+        return self.data.get("boost")
+
+    async def async_start_boost(self, reason: str) -> None:
+        """Relève le décalage de la courbe jusqu'à ce que la pièce approche de sa consigne."""
+        if self.boost and not self.boost.get("ending"):
+            return
+        climate = self.hass.states.get(self.cfg[CONF_CLIMATE])
+        if climate is None or climate.state in ("off", "unavailable", "unknown"):
+            raise ValueError("chauffage à l'arrêt : boost impossible")
+        if self.data.get("failsafe"):
+            raise ValueError("sécurité de la sonde d'ambiance active : boost impossible")
+        _slope, shift = self._current_curve()
+        if shift is None:
+            raise ValueError("pente/décalage indisponibles")
+        if self.boost:
+            shift = self.boost["shift"]  # relancé avant que l'origine soit rendue : ne pas la perdre
+        elif check := self.data.get("curve_check"):
+            shift = check["shift"]  # nouveau décalage pas encore relu : c'est lui qu'il faudra rendre
+            self.data["curve_check"] = None
+        boosted = min(shift + float(self.cfg[CONF_BOOST_SHIFT]), float(self.cfg["shift_max"]))
+        if boosted <= shift:
+            raise ValueError("décalage déjà au maximum : boost impossible")
+        # mémorisé avant l'écriture : un arrêt de HA entre les deux ne laisse pas la courbe relevée
+        self.data["boost"] = {"shift": shift, "boosted": boosted, "since": time.time(), "tries": 1}
+        await self._store.async_save(self.data)
+        await self._async_set_boost_shift(boosted)
+        await self._async_notify("Chauffage : boost", f"Décalage {shift:g} → {boosted:g} ({reason}).", "boost")
+        self._set_status("boost en cours (mesure ignorée)")
+
+    async def async_stop_boost(self, reason: str) -> None:
+        boost = self.boost
+        if not boost or boost.get("ending"):
+            return
+        boost["ending"] = True
+        points = boost.get("points") or []
+        if len(points) > 1 and points[-1][1] - points[0][1] >= 1.0 and (rate := reheat_rate(points)):
+            self.data["reheat_rate"] = round(rate, 2)  # sert à calculer l'heure de relance avant un retour
+        self._save()
+        await self._async_notify(
+            "Chauffage : boost", f"Boost terminé, décalage {boost['shift']:g} rendu ({reason}).", "boost"
+        )
+        await self._async_restore_boost()
+        self._set_status(self.status)
+
+    @property
+    def boost_eta(self) -> float | None:
+        """Fin estimée du boost, d'après la remontée des deux dernières heures."""
+        boost = self.boost
+        points = (boost or {}).get("points") or []
+        if not boost or boost.get("ending") or not points or not boost.get("goal"):
+            return None
+        last_t, room = points[-1]
+        rate = reheat_rate([p for p in points if last_t - p[0] <= 2 * 3600])
+        if rate is None:
+            return None
+        latest = float(boost["since"]) + float(self.cfg[CONF_BOOST_HOURS]) * 3600
+        return min(latest, last_t + max(0.0, boost["goal"] - BOOST_MARGIN_K - room) / rate * 3600)
+
+    async def _async_boost_on_return(self) -> None:
+        try:
+            await self.async_start_boost("retour d'absence")
+        except ValueError as err:
+            _LOGGER.warning("Boost au retour non lancé : %s", err)
+
+    async def _async_set_boost_shift(self, value: float) -> None:
+        try:
+            await self._async_set_number(self.cfg[CONF_SHIFT], value)
+        except Exception as err:  # noqa: BLE001  ViCare injoignable : nouvel essai à la mesure suivante
+            _LOGGER.warning("Boost : décalage %s non écrit (%s)", value, err)
+
+    async def _async_restore_boost(self) -> None:
+        """Rend le décalage d'origine ; répété à chaque mesure tant que ViCare ne l'a pas relu."""
+        boost, (_slope, shift) = self.boost, self._current_curve()
+        if shift is None:
+            return
+        changed_by_user = min(abs(shift - boost["boosted"]), abs(shift - boost["shift"])) > 0.01
+        if changed_by_user or (boost.get("restored") and abs(shift - boost["boosted"]) > 0.01):
+            self.data["boost"] = None  # rendu, ou changé à la main entre-temps (ViCare, thermostat)
+            self.data["last_change"] = time.time()  # laisser la maison se stabiliser avant de mesurer
+            self._save()
+            return
+        boost["restored"] = True
+        self._save()
+        await self._async_set_boost_shift(boost["shift"])
+
+    async def _async_boost_tick(self, state, room: float | None, target: float | None) -> None:
+        boost = self.boost
+        if not boost:
+            return
+        if boost.get("ending"):
+            await self._async_restore_boost()
+            return
+        if state.state == "off":
+            reason = "chauffage arrêté"
+        elif self.data.get("failsafe"):
+            reason = "sécurité de la sonde d'ambiance"
+        else:
+            if (self.room_faulty and self._reference_room() is None) or self.vicare_silent_minutes:
+                room = None  # sonde bloquée sans secours : seule la durée maximale arrête le boost
+            if room is not None:
+                boost["points"] = [*(boost.get("points") or []), [time.time(), room]][-300:]
+            # la consigne de jour, même la nuit : sinon le réduit arrête le boost dans une maison encore froide
+            target = boost["goal"] = max(target or 0.0, self.comfort_target)
+            reason = boost_end_reason(
+                float(boost["since"]), time.time(), float(self.cfg[CONF_BOOST_HOURS]), room, target
+            )
+        if reason:
+            await self.async_stop_boost(reason)
+            return
+        _slope, shift = self._current_curve()
+        if shift is not None and abs(shift - boost["shift"]) < 0.01 and boost["tries"] < BOOST_MAX_TRIES:
+            boost["tries"] += 1  # ordre perdu (30/12/2026 : passerelle hors ligne)
+            self._save()
+            await self._async_set_boost_shift(boost["boosted"])
 
     def _device_entity(self, domain: str, translation_key: str) -> str | None:
         registry = er.async_get(self.hass)
@@ -1572,6 +1921,8 @@ class HeatingCurveOptimizer:
             ),
             "history": [{**h, "reason": tr(h["reason"])} for h in self.data["history"]],
             "last_change": self.data["last_change"],
+            "boost": {**self.boost, "points": None, "eta": self.boost_eta} if self.boost else None,
+            "return_plan": {**self.return_plan, "start": self.preheat_start} if self.return_plan else None,
         }
 
     # ----------------------------------------------------------- application
@@ -1583,6 +1934,10 @@ class HeatingCurveOptimizer:
         self.data["history"] = (self.data["history"] + [{"t": now, **proposal.as_dict()}])[-30:]
         self._save()
         self._pending = proposal
+        self.data["curve_check"] = {
+            "slope": proposal.new_slope, "shift": proposal.new_shift, "t": now, "tries": 1,
+            "old_slope": proposal.slope, "old_shift": proposal.shift,
+        }
         await self._async_notify("Courbe de chauffe ajustée", summary)
 
         if proposal.new_slope != proposal.slope:
@@ -1612,13 +1967,11 @@ class HeatingCurveOptimizer:
             if attempt < SHIFT_MAX_ATTEMPTS:
                 self._schedule_shift(attempt + 1)
             else:
-                _LOGGER.warning("Pente non confirmée par ViCare, décalage non appliqué")
-                await self._async_notify(
-                    "Courbe de chauffe", "Pente non confirmée par ViCare, décalage non appliqué."
-                )
+                _LOGGER.warning("Pente non confirmée par ViCare : le contrôle de la courbe prend le relais")
+                self._pending = None
             return
+        self._pending = None  # avant l'écriture : si elle échoue, le contrôle de la courbe la refait
         await self._async_set_number(self.cfg[CONF_SHIFT], proposal.new_shift)
-        self._pending = None
 
     async def _async_set_number(self, entity_id: str, value: float) -> None:
         await self.hass.services.async_call(
@@ -2179,6 +2532,8 @@ class HeatingCurveOptimizer:
     # ------------------------------------------------------- courbe calculée et seuil
 
     def computed_curve(self) -> dict | None:
+        if self.boost:
+            return None  # les mesures ne correspondent pas au décalage relevé
         slope, shift = self._current_curve()
         samples = [
             Sample(outside=s["outside"], room=s["target"] + _sample_error(s), target=s["target"])

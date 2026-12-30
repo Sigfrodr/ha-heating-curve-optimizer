@@ -124,6 +124,64 @@ def recovery_over(since: float, now: float, room: float | None, target: float | 
     return room is not None and target is not None and room >= target - deadband
 
 
+SILENT_MINUTES = 90.0  # chauffage en service : jamais plus de 45 min sans changement (20–30/12/2026)
+SILENT_OFF_MINUTES = 180.0  # chauffage arrêté : les températures bougent peu
+SILENT_RESTART_MINUTES = 60.0  # après une coupure : les valeurs reviennent normalement en 5 min
+
+
+def vicare_silence(
+    seen: float, now: float, heating_off: bool, restarted_at: float | None = None
+) -> float:
+    """Minutes de silence de ViCare si elles dépassent le délai admis, 0 sinon.
+
+    Passerelle hors ligne, le serveur Viessmann renvoie les dernières valeurs connues, sans erreur
+    (30/12/2026, 05:32 → 14:17) : seule l'absence de tout changement le montre.
+    """
+    minutes = (now - seen) / 60
+    limit = SILENT_OFF_MINUTES if heating_off else SILENT_MINUTES
+    if restarted_at and seen <= restarted_at + 60:
+        limit = SILENT_RESTART_MINUTES
+    return minutes if minutes >= limit else 0.0
+
+
+DEFAULT_REHEAT_RATE = 0.6  # K/h, maison refroidie (30/12/2026 : 0,7 K/h avec boost)
+PREHEAT_MAX_HOURS = 72.0
+
+
+def reheat_rate(points: list, min_minutes: float = 45.0) -> float | None:
+    """Vitesse de remontée (K/h) entre le premier et le dernier point [[horodatage, ambiance]]."""
+    if len(points) < 2:
+        return None
+    hours = (points[-1][0] - points[0][0]) / 3600
+    if hours < min_minutes / 60:
+        return None
+    rate = (points[-1][1] - points[0][1]) / hours
+    return rate if rate >= 0.05 else None
+
+
+def preheat_hours(room: float | None, comfort: float, rate: float | None) -> float:
+    """Avance nécessaire pour que la pièce soit à sa consigne à l'heure du retour (1 h de marge)."""
+    if room is None:
+        return 12.0
+    missing = max(0.0, comfort - BOOST_MARGIN_K - room)
+    return min(PREHEAT_MAX_HOURS, missing / (rate or DEFAULT_REHEAT_RATE) + 1.0)
+
+
+BOOST_MARGIN_K = 0.5  # arrêt un peu avant la consigne : les radiateurs restituent encore leur chaleur
+BOOST_RETURN_MIN_K = 2.0  # au retour d'absence, pas de boost pour un écart qu'une relance normale rattrape
+
+
+def boost_end_reason(
+    since: float, now: float, max_hours: float, room: float | None, target: float | None
+) -> str | None:
+    """Pourquoi le boost doit s'arrêter, None s'il continue."""
+    if now - since >= max_hours * 3600:
+        return "durée maximale atteinte"
+    if room is not None and target is not None and room >= target - BOOST_MARGIN_K:
+        return "la pièce approche de sa consigne"
+    return None
+
+
 WARMUP_MAX_HOURS = 10.0
 WARMUP_WINDOW_HOURS = 2.0
 WARMUP_RISE_K = 0.2  # en 2 h : en dessous, la pièce est sur un palier
@@ -222,6 +280,7 @@ class AlertInputs:
     room_diverging: tuple[float, float, float] | None = None  # (ambiance, référence, minutes)
     failsafe: tuple[float, float] | None = None  # (référence, consigne abaissée)
     outside_unavailable_minutes: float = 0.0
+    vicare_silent_minutes: float = 0.0  # 0 = valeurs récentes, sinon dépassement du délai admis
 
 
 def evaluate_alerts(i: AlertInputs) -> dict[str, str]:
@@ -240,6 +299,12 @@ def evaluate_alerts(i: AlertInputs) -> dict[str, str]:
         alerts["outside_unavailable"] = (
             f"Température extérieure indisponible depuis {int(i.outside_unavailable_minutes)} min : connexion de "
             "la chaudière à vérifier (ViCare à reconnecter dans Home Assistant). Plus aucune mesure en attendant."
+        )
+    if i.vicare_silent_minutes and i.climate_unavailable_minutes < 30:
+        alerts["vicare_silent"] = (
+            f"ViCare ne transmet plus de nouvelles valeurs depuis {int(i.vicare_silent_minutes)} min : celles affichées "
+            "sont figées et les ordres se perdent. Redémarrer le module de communication de la chaudière "
+            "(couper l'alimentation de la chaudière ne suffit pas toujours)."
         )
     if i.frost_protection:
         alerts["frost"] = "Protection antigel de la chaudière active."
@@ -276,14 +341,20 @@ def evaluate_alerts(i: AlertInputs) -> dict[str, str]:
 
 FROZEN_ROOM_HOURS = 3.0  # en chauffe (≥ 3 démarrages), la sonde n'est jamais restée figée 2,5 h (22/10–07/11/2026)
 FROZEN_ROOM_STARTS = 3
+FROZEN_REFERENCE_K = 0.5
 
 
-def room_frozen(unchanged_hours: float, burner_starts: float | None) -> bool:
+def room_frozen(unchanged_hours: float, burner_starts: float | None, reference_move: float | None = None) -> bool:
     """Sonde d'ambiance figée : même valeur depuis des heures alors que le brûleur tourne.
 
     Une pièce chauffée bouge d'au moins 0,1 K en quelques cycles brûleur. Au repos (nuit, mi-saison),
     la valeur peut rester stable près de 5 h : sans démarrages du brûleur, rien n'est conclu.
+    reference_move = variation de la sonde de référence depuis que la valeur ne bouge plus : si elle n'a pas
+    bougé non plus, la pièce est simplement stable (21, 26 et 29/12/2026 : trois redémarrages pour rien,
+    référence à 0,3 K près et même valeur de la sonde après la coupure).
     """
+    if reference_move is not None and reference_move < FROZEN_REFERENCE_K:
+        return False
     return (
         burner_starts is not None
         and unchanged_hours >= FROZEN_ROOM_HOURS

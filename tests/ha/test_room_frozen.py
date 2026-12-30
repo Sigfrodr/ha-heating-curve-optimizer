@@ -140,6 +140,14 @@ async def test_boiler_restart_manual_auto_and_notification(hass: HomeAssistant, 
     await hass.async_block_till_done()
     assert optimizer.data["room_frozen"] and calls == []
     hass.states.async_set("binary_sensor.vicare_burner_active", "off")
+    # chauffage arrêté (vacances, veille) : pas de coupure, la passerelle ViCare pourrait ne pas revenir
+    climate = hass.states.get(CLIMATE)
+    hass.states.async_set(CLIMATE, "off", climate.attributes)
+    await optimizer._async_sample()
+    await hass.async_block_till_done()
+    assert optimizer.data["room_frozen"] and calls == []
+    # chauffage remis en service, sonde toujours figée : redémarrage
+    hass.states.async_set(CLIMATE, climate.state, climate.attributes)
     await optimizer._async_sample()
     await hass.async_block_till_done()
     assert calls == ["turn_off", "turn_on"]

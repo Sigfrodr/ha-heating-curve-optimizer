@@ -16,6 +16,7 @@ PLATFORMS = [
     Platform.BUTTON,
     Platform.BINARY_SENSOR,
     Platform.SELECT,
+    Platform.DATETIME,
 ]
 
 type OptimizerConfigEntry = ConfigEntry[HeatingCurveOptimizer]

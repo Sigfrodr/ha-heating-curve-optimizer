@@ -49,7 +49,8 @@ async def test_options_flow_flattens_sections(hass: HomeAssistant, vicare):
                               "solar_cloud_max": 60, "solar_min_elevation": 10, "room_reference_offset": 0.1},
             "alerts": {"min_pressure": 1.0, "short_cycle_minutes": 10, "overconsumption_ratio": 1.3,
                        "maintenance_months": 12, "daily_check_time": "06:30:00", "auto_restart": False},
-            "pilot": {"standby_temp": 15, "demand_delay_minutes": 20, "sun_anticipation": True, "write_budget": 8,
+            "pilot": {"standby_temp": 15, "demand_delay_minutes": 20, "sun_anticipation": True, "write_budget": 8, "boost_shift": 10,
+                      "boost_hours": 24, "boost_on_return": False,
                       "vicare_refresh_minutes": 0},
             "billing": {"monthly_payment": 116.71, "payments_count": 11, "fixed_annual_cost": 350,
                         "reference_annual_kwh": 9235, "billing_start": "2026-04-11"},
@@ -76,8 +77,8 @@ async def test_options_flow_flattens_sections(hass: HomeAssistant, vicare):
 async def test_entities_created(hass: HomeAssistant, loaded_entry):
     ids = {s.entity_id for s in hass.states.async_all() if s.entity_id.startswith(
         ("sensor.optimiseur", "switch.optimiseur", "button.optimiseur", "binary_sensor.optimiseur",
-         "select.optimiseur"))}
-    assert len(ids) == 17
+         "select.optimiseur", "datetime.optimiseur"))}
+    assert len(ids) == 19
     assert hass.states.get("switch.optimiseur_courbe_de_chauffe_ajustement_automatique").state == "off"
 
 

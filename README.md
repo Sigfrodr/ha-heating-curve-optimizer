@@ -52,6 +52,20 @@ Le pilote agit sur la **consigne du programme actif**, comme l'appli ViCare. Il 
   **prévision météo** (froid annoncé → relance plus tôt) ;
 - l'**anticipation solaire** : consigne baissée d'1 °C quand un soleil franc est prévu.
 
+**Boost** (interrupteur « Boost de chauffage ») : relève le décalage de la courbe (+10 K par défaut) pour réchauffer plus
+vite une maison refroidie, puis rend le décalage d'origine quand la pièce de la sonde est à 0,5 K de sa consigne, à l'arrêt du
+chauffage, ou après 24 h au plus. Les mesures sont ignorées pendant ce temps. Option « Boost automatique au retour d'une longue
+absence », désactivée par défaut (à éviter avec un plancher chauffant). La consigne visée est celle de jour, même la nuit ;
+la fin estimée est un attribut de l'interrupteur.
+
+**Retour prévu** (entité date et heure) : chaudière arrêtée pendant une absence, le chauffage et l'eau chaude sont remis en
+service assez tôt pour que la maison soit chaude à l'heure indiquée, selon la température actuelle et la vitesse de remontée
+apprise. L'ordre est répété jusqu'à confirmation par ViCare.
+
+**ViCare muet** : passerelle hors ligne, les dernières valeurs restent affichées sans erreur. Une alerte part après 90 min
+sans aucun changement (3 h chauffage arrêté, 1 h après un redémarrage de la chaudière), et les mesures sont ignorées.
+Une courbe écrite mais jamais relue est réécrite, puis signalée après 6 essais.
+
 **Quota ViCare** : l'API Viessmann accepte 1 450 appels par 24 h et l'intégration ViCare de HA en consomme déjà
 environ 1 440 pour ses relevés (toutes les minutes). Le pilote, la courbe et l'eau chaude partagent donc un
 **budget d'écritures** (8 par jour par défaut) : une baisse de consigne n'est faite que s'il reste de quoi revenir

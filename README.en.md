@@ -51,6 +51,18 @@ The pilot acts on the **active program's setpoint**, like the ViCare app. It app
   (colder forecast → earlier start);
 - **solar anticipation**: setpoint lowered by 1 °C when strong sunshine is forecast.
 
+**Boost** ("Heating boost" switch): raises the curve shift (+10 K by default) to reheat a cold house faster, then restores the
+original shift once the sensor room is within 0.5 K of its setpoint, when heating is switched off, or after 24 h at most.
+Samples are skipped meanwhile. The "Automatic boost after a long absence" option is off by default (avoid it with underfloor heating).
+
+**Expected return** (date and time entity): with the boiler off during an absence, heating and hot water are turned back on
+early enough for the house to be warm at the given time, from the current temperature and the learned reheat rate. The command
+is repeated until ViCare confirms it.
+
+**ViCare silent**: when the gateway is offline, the last values stay displayed without any error. An alert is sent after 90 min
+without any change (3 h with heating off, 1 h after a boiler restart), and samples are skipped. A curve that was written but
+never read back is written again, then reported after 6 attempts.
+
 **ViCare quota**: the Viessmann API allows 1,450 calls per 24 h and HA's ViCare integration already uses about
 1,440 of them for its polling (every minute). The pilot, the curve and hot water therefore share a **write budget**
 (8 per day by default): a setpoint decrease is only made if enough budget remains to return to comfort, no new
